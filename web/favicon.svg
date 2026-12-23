@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Comprexx logo">
+  <style>@media (prefers-color-scheme: dark) { path { fill: #fafafa } }</style>
+  <path fill="#141417" fill-rule="evenodd" d="M8 49V38Q8 23 23 20L120 5V31L15 47L64 64L120 31V46Q120 55 111 60L101 65L112 71Q120 75 120 84V90Q120 105 105 108L8 123V97L113 81L64 64L8 97V82Q8 73 17 68L27 63L16 57Q8 53 8 49Z"/>
+</svg>
