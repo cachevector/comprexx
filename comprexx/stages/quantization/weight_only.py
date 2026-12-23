@@ -79,8 +79,8 @@ class WeightOnlyQuant(CompressionStage):
 
     Replaces Linear/Conv2d weights with their dequantized low-bit
     approximation. Size savings are reported as the theoretical packed
-    footprint (bits * num_weights / 8 + scale overhead), not the on-disk
-    float tensor size.
+    footprint (bits * num_weights / 8 + scale overhead). The in-memory model
+    stays float; ``ONNXExporter`` writes the weights as packed integers.
     """
 
     name = "weight_only_quant"
@@ -121,6 +121,14 @@ class WeightOnlyQuant(CompressionStage):
 
             dq, scale, zero = _quantize_tensor(w2d, bits, gs, self.config.symmetric)
             module.weight.data = dq.reshape(orig_shape)
+            # Lets the ONNX exporter store the weights as packed integers.
+            # A plain dict, so saved models load without comprexx installed.
+            module._comprexx_weight_quant = {
+                "bits": bits,
+                "group_size": min(gs, w2d.shape[1]),
+                "scale": scale.squeeze(-1),
+                "zero_point": None if zero is None else zero.squeeze(-1),
+            }
 
             n_weights = w2d.numel()
             quantized_weights += n_weights

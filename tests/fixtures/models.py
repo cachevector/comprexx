@@ -54,3 +54,24 @@ def tiny_rnn() -> nn.Module:
             return self.head(out[:, -1, :])
 
     return TinyRNN()
+
+
+def tiny_resnet() -> nn.Module:
+    """CNN with a residual addition, which eager-mode quantization can't handle."""
+
+    class TinyResNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.stem = nn.Conv2d(3, 16, 3, padding=1)
+            self.conv = nn.Conv2d(16, 16, 3, padding=1)
+            self.bn = nn.BatchNorm2d(16)
+            self.relu = nn.ReLU()
+            self.pool = nn.AdaptiveAvgPool2d(1)
+            self.head = nn.Linear(16, 10)
+
+        def forward(self, x):
+            x = self.stem(x)
+            x = self.relu(self.bn(self.conv(x)) + x)
+            return self.head(self.pool(x).flatten(1))
+
+    return TinyResNet()

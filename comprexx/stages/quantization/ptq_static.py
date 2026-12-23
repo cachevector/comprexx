@@ -5,13 +5,15 @@ from __future__ import annotations
 import copy
 import time
 import warnings
-from typing import Literal
+from typing import Callable, Literal
 
 import torch
 import torch.nn as nn
 from pydantic import BaseModel
+from torch.ao.quantization import get_default_qconfig_mapping
+from torch.ao.quantization.quantize_fx import convert_fx, prepare_fx
 
-from comprexx.analysis.profiler import analyze
+from comprexx.analysis.profiler import _compute_model_size, analyze
 from comprexx.core.exceptions import CalibrationError
 from comprexx.core.report import StageReport
 from comprexx.stages.base import CompressionStage, StageContext
@@ -35,6 +37,10 @@ class PTQStatic(CompressionStage):
 
     Quantizes both weights and activations. Requires calibration data
     to determine activation ranges.
+
+    The model is traced with torch.fx, so functional ops such as the residual
+    additions in ResNet are quantized too. Models that can't be traced fall
+    back to eager mode, which only supports module-based layers.
     """
 
     name = "ptq_static"
@@ -63,23 +69,13 @@ class PTQStatic(CompressionStage):
         # Profile before
         profile_before = analyze(model, context.input_shape, context.device)
 
-        # Wrap model with QuantStub/DeQuantStub for proper static quantization
-        model = _QuantWrapper(model)
-
-        # Set qconfig — use whichever backend is available
-        backend = torch.backends.quantized.engine
-        model.qconfig = torch.quantization.get_default_qconfig(backend)
-
-        # Fuse common patterns if possible
-        model = _try_fuse(model)
-
         # Prepare → calibrate → convert. Silence the torch.ao.quantization
         # deprecation warning — it's noise for users, tracked as a v0.3 TODO.
         with warnings.catch_warnings():
             warnings.filterwarnings(
                 "ignore", message=_TORCH_AO_WARN, category=DeprecationWarning
             )
-            prepared = torch.quantization.prepare(model, inplace=False)
+            prepared, convert, mode_notes = self._prepare(model, context)
 
             samples_seen = 0
             with torch.no_grad():
@@ -94,10 +90,9 @@ class PTQStatic(CompressionStage):
                     prepared(x)
                     samples_seen += x.shape[0]
 
-            quantized = torch.quantization.convert(prepared, inplace=False)
+            quantized = convert(prepared)
 
-        # Estimate quantized size
-        size_after = _estimate_quantized_size(quantized, profile_before.size_bytes)
+        size_after = _compute_model_size(quantized)
 
         duration = time.time() - start
 
@@ -114,10 +109,47 @@ class PTQStatic(CompressionStage):
             notes=[
                 f"Static quantization with {self.config.calibration_method} calibration.",
                 f"Calibrated on {samples_seen} samples.",
+                *mode_notes,
             ],
         )
 
         return quantized, report
+
+    def _prepare(
+        self, model: nn.Module, context: StageContext
+    ) -> tuple[nn.Module, Callable[[nn.Module], nn.Module], list[str]]:
+        """Insert observers. Returns (prepared model, convert function, notes)."""
+        backend = torch.backends.quantized.engine
+        exclude = self.config.exclude_layers
+
+        known = dict(model.named_modules())
+        unknown = [name for name in exclude if name not in known]
+        if unknown:
+            raise ValueError(f"exclude_layers not found in model: {', '.join(unknown)}")
+
+        mapping = get_default_qconfig_mapping(backend)
+        for name in exclude:
+            mapping.set_module_name(name, None)
+        example = torch.randn(*context.input_shape, device=context.device)
+        try:
+            return prepare_fx(copy.deepcopy(model), mapping, (example,)), convert_fx, []
+        except Exception as e:
+            reason = f"{type(e).__name__}: {e}".splitlines()[0]
+
+        if exclude:
+            raise ValueError(
+                "exclude_layers needs a model that torch.fx can trace. "
+                f"Tracing failed with {reason}"
+            )
+
+        wrapped = _QuantWrapper(model)
+        wrapped.qconfig = torch.quantization.get_default_qconfig(backend)
+        wrapped = _try_fuse(wrapped)
+        return (
+            torch.quantization.prepare(wrapped, inplace=False),
+            torch.quantization.convert,
+            [f"Used eager mode because torch.fx tracing failed ({reason})."],
+        )
 
 
 class _QuantWrapper(nn.Module):
@@ -169,24 +201,3 @@ def _try_fuse(model: nn.Module) -> nn.Module:
     except Exception:
         pass  # Fusion is best-effort
     return model
-
-
-def _estimate_quantized_size(model: nn.Module, original_size: int) -> int:
-    """Estimate the size of a quantized model.
-
-    Static INT8 quantization typically achieves ~4x reduction for quantized layers.
-    We estimate conservatively at 25-30% of original.
-    """
-    # Try to measure actual size from parameters/buffers
-    total = 0
-    for param in model.parameters():
-        total += param.nelement() * param.element_size()
-    for buf in model.buffers():
-        total += buf.nelement() * buf.element_size()
-
-    # If we got a reasonable number, use it; otherwise estimate
-    if total > 0:
-        return total
-
-    # Fallback: assume ~4x reduction
-    return original_size // 4

@@ -12,6 +12,7 @@ import torch.nn as nn
 from comprexx.core.exceptions import ExportError
 from comprexx.core.report import CompressionReport
 from comprexx.export.manifest import ExportManifest, compute_model_hash
+from comprexx.export.packing import pack_weights
 
 
 class ONNXExporter:
@@ -60,6 +61,10 @@ class ONNXExporter:
             except Exception as e:
                 raise ExportError(f"Model forward pass failed: {e}") from e
 
+        # Newer PyTorch versions write weights to a separate file
+        data_path = Path(f"{output_path}.data")
+        data_before = data_path.stat().st_mtime_ns if data_path.exists() else None
+
         # Export to ONNX
         try:
             torch.onnx.export(
@@ -77,6 +82,13 @@ class ONNXExporter:
         # Simplify
         if self.simplify:
             self._try_simplify(output_path)
+
+        # Store weight-only quantized weights as INT4/INT8
+        opset = pack_weights(model, output_path) or self.opset_version
+
+        # The steps above may have moved all weights into the main file
+        if data_path.exists() and data_path.stat().st_mtime_ns != data_before:
+            self._remove_if_unused(output_path, data_path)
 
         # Validate
         if self.validate:
@@ -96,7 +108,7 @@ class ONNXExporter:
             original_model_name=model.__class__.__name__,
             original_model_hash=model_hash,
             export_format="onnx",
-            export_format_version=f"opset_{self.opset_version}",
+            export_format_version=f"opset_{opset}",
             compression_stats=compression_stats,
         )
 
@@ -119,6 +131,17 @@ class ONNXExporter:
             pass  # onnxsim not installed, skip
         except Exception:
             pass  # Simplification is best-effort
+
+    def _remove_if_unused(self, path: Path, data_path: Path) -> None:
+        """Delete the data file this export created if the model doesn't use it."""
+        try:
+            import onnx
+        except ImportError:
+            return
+        proto = onnx.load(str(path), load_external_data=False)
+        external = onnx.external_data_helper.uses_external_data
+        if not any(external(init) for init in proto.graph.initializer):
+            data_path.unlink()
 
     def _validate(
         self, path: Path, dummy_input: torch.Tensor, pt_output: torch.Tensor

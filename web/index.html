@@ -59,7 +59,7 @@
     cx.stages.OperatorFusion(),
     cx.stages.WeightOnlyQuant(bits=4),
 ]).run(model, input_shape=(1, 3, 224, 224))</code></pre>
-<p class="cap">Sizes come from the pipeline report. The INT4 figure is the packed size, which needs a runtime that stores 4-bit weights. <a href="#what-the-size-figures-mean">What the figures mean</a></p>
+<p class="cap">Sizes come from the pipeline report. The INT4 figure is the packed size, which is what the ONNX export takes on disk. <a href="#what-the-size-figures-mean">What the figures mean</a></p>
 </div>
 </div>
 </div></section>
@@ -147,7 +147,7 @@ print(profile.summary())
 </tr>
 <tr>
 <td><code>PTQStatic</code></td>
-<td>Models without skip connections</td>
+<td>Conv2d, Linear</td>
 <td>INT8 weights and activations. Needs calibration data</td>
 </tr>
 <tr>
@@ -172,8 +172,12 @@ print(profile.summary())
 <p>Some stages change values without changing the shape of the model.</p>
 <ul>
 <li><strong>Pruning</strong> sets weights to zero but keeps the tensors the same size. Parameter counts and FLOPs don't drop. You need a sparse runtime or a compressed file to benefit.</li>
-<li><strong><code>WeightOnlyQuant</code> and <code>WeightClustering</code></strong> report the size the weights would have once packed. In PyTorch and in the exported ONNX file they are still stored as floats, so the file on disk doesn't shrink.</li>
+<li><strong><code>WeightOnlyQuant</code></strong> reports the size of the packed weights. They stay float in PyTorch, and <code>ONNXExporter</code> writes them as INT4 or INT8. ResNet18 goes from 46.8 MB to 6.4 MB with INT4.</li>
+<li><strong><code>WeightClustering</code></strong> also reports a packed size, but its weights are stored as floats everywhere, so the file on disk doesn't shrink.</li>
 </ul>
+<blockquote>
+<p>Version 0.3.0 exports <code>WeightOnlyQuant</code> weights as floats. Packed exports come with the next release.</p>
+</blockquote>
 <p>Measure the exported file and the latency on your target before you rely on a number.</p>
 <h2 id="protect-accuracy">Protect accuracy</h2>
 <p>Pass an evaluation function and a limit. If a stage costs too much accuracy, the pipeline stops and names the stage:</p>
@@ -209,12 +213,15 @@ pipeline = cx.Pipeline([
 ]).run(model, input_shape=shape, calibration_data=calibration_loader)
 </code></pre></div>
 <p>Without <code>calibration_data</code> it raises <code>cx.CalibrationError</code>.</p>
+<p>Use <code>exclude_layers</code> to keep sensitive layers in float. The model has to be traceable with <code>torch.fx</code>. If it isn't, Comprexx falls back to a mode that only handles simple layer stacks, and says so in the report.</p>
 <p>Current limits:</p>
 <ul>
-<li>Models that add tensors together, such as ResNet with its skip connections, fail with <code>NotImplementedError</code> during calibration or inference.</li>
-<li><code>calibration_method</code> and <code>exclude_layers</code> are accepted but don't change the result yet.</li>
-<li>The size in the report is far too low, because it leaves out the packed weights. Save the model and check the file instead.</li>
+<li><code>calibration_method</code> is accepted but doesn't change the result yet.</li>
+<li>PyTorch can't reload a statically quantized convolution saved with <code>torch.save(model)</code>. Run the pipeline again when you need the model.</li>
 </ul>
+<blockquote>
+<p>In version 0.3.0, <code>PTQStatic</code> fails on models with skip connections such as ResNet, ignores <code>exclude_layers</code>, and reports sizes that are far too low. The next release fixes all three.</p>
+</blockquote>
 <h2 id="measure-latency">Measure latency</h2>
 <p>A smaller model isn't always a faster one, so time both:</p>
 <div class="code"><pre tabindex="0"><code>comparison = cx.compare_benchmarks(
@@ -237,7 +244,7 @@ exporter.export(
 </code></pre></div>
 <p>Comprexx simplifies the graph when it can, warns you if the output differs from PyTorch, and writes <code>comprexx_manifest.json</code> next to the model.</p>
 <blockquote>
-<p>The default opset is 17. Recent PyTorch versions export opset 18 and may fail to convert down, so set <code>opset_version=18</code> to avoid the warnings. PyTorch may also write weights to <code>model.onnx.data</code>. Keep that file next to <code>model.onnx</code>.</p>
+<p>The default opset is 17. Recent PyTorch versions export opset 18 and may fail to convert down, so set <code>opset_version=18</code> to avoid the warnings. INT4 weights need opset 21, and the exporter upgrades the file for you. PyTorch may also write weights to <code>model.onnx.data</code>. Keep that file next to <code>model.onnx</code>.</p>
 </blockquote>
 <h2 id="recipes">Recipes</h2>
 <p>Keep a pipeline in a YAML file so that you can review and reuse it:</p>
@@ -314,7 +321,7 @@ result = pipeline.run(
 <div class="code"><pre tabindex="0"><code><span class="c"># Profile a model, layer by layer</span>
 comprexx analyze model.pt --input-shape &quot;1,3,224,224&quot; --verbose
 
-<span class="c"># Try a recipe and write its reports</span>
+<span class="c"># Run a recipe, then save the model and its reports</span>
 comprexx compress model.pt --recipe recipe.yaml --input-shape &quot;1,3,224,224&quot;
 
 <span class="c"># Estimate only</span>
@@ -330,10 +337,12 @@ comprexx export model.pt --input-shape &quot;1,3,224,224&quot;
 <blockquote>
 <p>Loading a <code>.pt</code> file can run code inside it. Only open files you trust.</p>
 </blockquote>
-<p><code>comprexx compress</code> saves reports, <strong>not the compressed model</strong>. It also has no way to pass an evaluation function or calibration data, so accuracy guards have no effect and <code>ptq_static</code> fails. Use Python for those, and save <code>result.model</code> yourself.</p>
+<p><code>comprexx compress</code> saves the compressed model as <code>model.pt</code> in the run folder, and you can pass that file to <code>bench</code> or <code>export</code>. Version 0.3.0 saves only the reports.</p>
+<p>It has no way to pass an evaluation function or calibration data, so accuracy guards have no effect and <code>ptq_static</code> fails. Use Python for those.</p>
 <h2 id="reports">Reports</h2>
 <p>Each run gets its own folder in <code>comprexx_runs/</code>. Change the location with <code>output_dir</code>.</p>
 <div class="code"><pre tabindex="0"><code>comprexx_runs/20261223_172638_ResNet/
+    model.pt                  (command line only)
     model_profile.json
     compression_report.json
     stage_reports/

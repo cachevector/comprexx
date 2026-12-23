@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `comprexx compress` now saves the compressed model as `model.pt` in the run
+  directory. Dry runs still write reports only.
+- `ONNXExporter` stores `WeightOnlyQuant` weights as packed INT4 or INT8, so the
+  exported file shrinks too. INT4 needs opset 21, and the exporter upgrades the
+  file when necessary.
+- `PTQStatic` honors `exclude_layers`.
+
+### Fixed
+- `PTQStatic` supports models with skip connections, such as ResNet.
+- ONNX exports no longer leave an unused `model.onnx.data` file behind.
+- `PTQStatic` reports now count packed weights. Sizes were far too small before.
+
 ## [0.3.0] - 2026-04-11
 
 ### Added
