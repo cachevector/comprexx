@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Optional
 
+import torch
 import torch.nn as nn
 
 from comprexx.analysis.flops import count_flops
@@ -113,12 +114,31 @@ def _detect_architecture(model: nn.Module) -> str:
 
 
 def _compute_model_size(model: nn.Module) -> int:
-    """Compute model size in bytes from parameters."""
+    """Compute model size in bytes from parameters, buffers and packed weights."""
     total = 0
     for param in model.parameters():
         total += param.nelement() * param.element_size()
     for buf in model.buffers():
         total += buf.nelement() * buf.element_size()
+
+    # torch.ao quantized modules keep weights in packed form, outside
+    # parameters() and buffers(). They expose them through weight()/bias().
+    for module in model.modules():
+        if not type(module).__module__.startswith("torch.ao.nn"):
+            continue
+        if not callable(getattr(module, "weight", None)):
+            continue
+        weight = module.weight()
+        total += weight.nelement() * weight.element_size()
+        if weight.is_quantized and weight.qscheme() in (
+            torch.per_channel_affine,
+            torch.per_channel_symmetric,
+        ):
+            for t in (weight.q_per_channel_scales(), weight.q_per_channel_zero_points()):
+                total += t.nelement() * t.element_size()
+        bias = module.bias()
+        if bias is not None:
+            total += bias.nelement() * bias.element_size()
     return total
 
 

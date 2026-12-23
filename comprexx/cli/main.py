@@ -127,7 +127,9 @@ def compress(
     dry_run: bool = typer.Option(False, "--dry-run", help="Estimate only"),
     json_output: bool = typer.Option(False, "--json", help="Output report as JSON"),
 ):
-    """Run a compression pipeline from a recipe."""
+    """Run a compression pipeline from a recipe and save the compressed model."""
+    import torch
+
     from comprexx.recipe.loader import load_recipe, recipe_to_pipeline
 
     shape = _parse_input_shape(input_shape)
@@ -145,10 +147,20 @@ def compress(
             output_dir=output_dir,
         )
 
+    if not dry_run:
+        model_path = Path(result.run_dir) / "model.pt"
+        try:
+            torch.save(result.model, model_path)
+        except Exception as e:
+            typer.echo(f"Failed to save the compressed model to {model_path}: {e}", err=True)
+            raise typer.Exit(1)
+
     if json_output:
         console.print(result.report.to_json())
     else:
         console.print(Panel(result.report.summary(), title="Compression Report"))
+        if not dry_run:
+            console.print(f"Compressed model: {model_path}")
         console.print(f"Artifacts saved to: {result.run_dir}")
 
 

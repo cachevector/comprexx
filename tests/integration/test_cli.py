@@ -84,6 +84,11 @@ class TestCLICompress:
         )
         assert result.exit_code == 0
 
+        (saved,) = (tmp_path / "runs").glob("*/model.pt")
+        model = torch.load(saved, weights_only=False)
+        assert (model[0].weight.flatten(1).abs().sum(1) == 0).any()  # pruned filters
+        assert model(torch.randn(1, 3, 32, 32)).shape == (1, 10)
+
     def test_compress_dry_run(self, tmp_path):
         model_path = _save_model(tmp_path)
         recipe = tmp_path / "recipe.yaml"
@@ -108,6 +113,7 @@ class TestCLICompress:
             ],
         )
         assert result.exit_code == 0
+        assert not list((tmp_path / "runs").glob("*/model.pt"))
 
 
 class TestCLIExport:
