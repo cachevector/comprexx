@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/cachevector/comprexx/master/docs/assets/comprexx-logo.svg" alt="Comprexx Logo" width="100" />
+  <img src="https://raw.githubusercontent.com/cachevector/comprexx/master/docs/assets/comprexx-logo.svg" alt="Comprexx logo" width="96" />
 </p>
 
 <h1 align="center">Comprexx</h1>
